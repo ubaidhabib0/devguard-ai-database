@@ -43,6 +43,20 @@ class MigrationTests(unittest.TestCase):
                     'completed', 100, '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
                 )
             """), {"id": cls.assessment_id, "user_id": cls.user_id})
+        command.upgrade(cls.config, "0002")
+        cls.legacy_billing_user_id = str(uuid4())
+        with cls.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO users (
+                    id, name, email, password_hash, auth_version, role,
+                    subscription_tier, stripe_customer, pro_until, scans_used,
+                    quota_window_started_at, created_at, updated_at
+                ) VALUES (
+                    :id, 'Existing subscriber', :email, 'test-only-no-login', 9,
+                    'user', 'pro', 'cus_migration_fixture', '2080-01-01T00:00:00Z',
+                    5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                )
+            """), {"id": cls.legacy_billing_user_id, "email": cls.legacy_billing_user_id + "@example.org"})
         command.upgrade(cls.config, "head")
 
     @classmethod
@@ -72,7 +86,84 @@ class MigrationTests(unittest.TestCase):
         with self.engine.connect() as connection:
             self.assertEqual(connection.execute(text(
                 "SELECT version_num FROM alembic_version"
-            )).scalar_one(), "0002")
+            )).scalar_one(), "0003")
+
+    def test_billing_upgrade_preserves_existing_subscription_and_sessions(self):
+        with self.engine.connect() as connection:
+            row = connection.execute(text("""
+                SELECT auth_version, subscription_tier, stripe_customer,
+                       EXTRACT(YEAR FROM pro_until)::integer, scans_used
+                FROM users WHERE id=:id
+            """), {"id": self.legacy_billing_user_id}).one()
+            self.assertEqual(tuple(row), (9, "pro", "cus_migration_fixture", 2080, 5))
+
+    def new_subscription(self, provider_subscription_id=None, **overrides):
+        values = {
+            "id": str(uuid4()), "user_id": self.user_id,
+            "provider_subscription_id": provider_subscription_id,
+            "unit_amount": 599, "currency": "USD", "status": "pending",
+        }
+        values.update(overrides)
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO billing_subscriptions (
+                    id, user_id, provider, environment, provider_subscription_id,
+                    plan_id, term, unit_amount, currency, status
+                ) VALUES (
+                    :id, :user_id, 'safepay', 'sandbox', :provider_subscription_id,
+                    'plan_fixture', 'monthly', :unit_amount, :currency, :status
+                )
+            """), values)
+        return values["id"]
+
+    def new_event(self, subscription_id, event_id, transaction_id, **overrides):
+        values = {
+            "id": str(uuid4()), "subscription_id": subscription_id,
+            "event_id": event_id, "transaction_id": transaction_id,
+            "period_start": "2026-12-01T00:00:00Z", "period_end": "2027-01-01T00:00:00Z",
+        }
+        values.update(overrides)
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO billing_events (
+                    id, provider, environment, event_id, event_type,
+                    subscription_id, transaction_id, event_created_ns,
+                    payload_sha256, period_start, period_end
+                ) VALUES (
+                    :id, 'safepay', 'sandbox', :event_id,
+                    'subscription.payment.succeeded', :subscription_id,
+                    :transaction_id, 1796083200000000000,
+                    repeat('a',64), :period_start, :period_end
+                )
+            """), values)
+
+    def test_duplicate_events_and_transactions_cannot_be_credited_twice(self):
+        subscription = self.new_subscription()
+        event_id, transaction_id = "evt_" + str(uuid4()), "txn_" + str(uuid4())
+        self.new_event(subscription, event_id, transaction_id)
+        with self.assertRaises(IntegrityError):
+            self.new_event(subscription, event_id, "txn_" + str(uuid4()))
+        with self.assertRaises(IntegrityError):
+            self.new_event(subscription, "evt_" + str(uuid4()), transaction_id)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.execute(text(
+                "SELECT count(*) FROM billing_events WHERE subscription_id=:id"
+            ), {"id": subscription}).scalar_one(), 1)
+
+    def test_provider_subscription_cannot_be_bound_twice(self):
+        provider_id = "sub_" + str(uuid4())
+        self.new_subscription(provider_id)
+        with self.assertRaises(IntegrityError):
+            self.new_subscription(provider_id, user_id=self.legacy_billing_user_id)
+
+    def test_billing_rejects_invalid_ownership_amounts_and_periods(self):
+        for changes in ({"user_id": str(uuid4())}, {"unit_amount": 0}, {"currency": "XXX"}, {"status": "unverified_paid"}):
+            with self.subTest(changes=changes), self.assertRaises(IntegrityError):
+                self.new_subscription(**changes)
+        subscription = self.new_subscription()
+        for start, end in ((None, "2027-01-01T00:00:00Z"), ("2027-01-01T00:00:00Z", None), ("2027-01-01T00:00:00Z", "2026-12-01T00:00:00Z")):
+            with self.subTest(start=start, end=end), self.assertRaises(IntegrityError):
+                self.new_event(subscription, "evt_" + str(uuid4()), "txn_" + str(uuid4()), period_start=start, period_end=end)
 
 
 if __name__ == "__main__":

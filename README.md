@@ -9,7 +9,7 @@ This repository contains Alembic migrations for PostgreSQL 18. Database records 
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.lock
 .\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m alembic current --check-heads
 ```
@@ -32,12 +32,45 @@ The runtime role needs `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on `users` and
 `CREATE`, or membership in the migration role. Grant permissions to the two
 application tables explicitly instead of granting them to all tables in a schema.
 
+## Payment ledger migration
+
+Revision `0003` adds `billing_subscriptions` and `billing_events`. It does not
+modify existing users, assessments, session versions, or subscription access.
+Apply it before releasing a backend that uses the new billing tables.
+
+Each checkout has an unpredictable reference tied to its owner and an immutable
+snapshot of the selected plan, amount, and currency. The ledger enforces unique
+provider event IDs and successful transaction IDs, so duplicate delivery cannot
+credit a payment twice. Verified payment periods are recorded as absolute dates.
+The tables store identifiers and a payload digest, not card details, provider
+secrets, raw webhook payloads, or bank-account details.
+
+After migration, grant the runtime role only the new permissions it needs:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON TABLE public.billing_subscriptions TO devguard_runtime;
+GRANT SELECT, INSERT ON TABLE public.billing_events TO devguard_runtime;
+```
+
+Replace `devguard_runtime` with the actual application role in other deployments.
+The event ledger needs no runtime `UPDATE` or `DELETE` privilege. Keep the existing
+restriction on `alembic_version`. A schema upgrade does not activate payments;
+merchant onboarding, provider credentials, matching plans, a verified webhook,
+and an end-to-end sandbox test remain required before accepting real payments.
+Use a separate database for sandbox and live billing.
+
+Rolling back the application does not require dropping these additive tables.
+Downgrading `0003` deletes payment history and must not be used on a system that
+has accepted payments without a separate retention and recovery plan.
+
 ## Migration regression checks
 
 The CI test runs on the disposable `devguard_test` PostgreSQL database. It creates
-revision `0001`, inserts an existing account and assessment, upgrades to `0002`,
-and verifies row preservation, the new default, the nonnegative constraint, and
-repeated upgrades. It refuses to run unless `DEVGUARD_MIGRATION_TEST=1` and the
+revision `0001`, inserts an existing account and assessment, upgrades through
+`0002`, adds an existing paid-account fixture, and upgrades to `0003`. It verifies
+record/session preservation, negative-version rejection, payment/event uniqueness,
+ownership and payment-period constraints, and repeatable upgrades. It refuses to
+run unless `DEVGUARD_MIGRATION_TEST=1` and the
 database name is exactly `devguard_test`. Never point test commands at production.
 
 Deployments and CI install the audited `requirements.lock` on Python 3.12.
