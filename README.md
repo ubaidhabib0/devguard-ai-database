@@ -45,9 +45,13 @@ credit a payment twice. Verified payment periods are recorded as absolute dates.
 The tables store identifiers and a payload digest, not card details, provider
 secrets, raw webhook payloads, or bank-account details.
 
-After migration, grant the runtime role only the new permissions it needs:
+After migration, grant the runtime role only the new permissions it needs. Revoke
+unused permissions first because existing default privileges can otherwise grant
+wider access when the tables are created:
 
 ```sql
+REVOKE DELETE ON TABLE public.billing_subscriptions FROM devguard_runtime;
+REVOKE UPDATE, DELETE ON TABLE public.billing_events FROM devguard_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.billing_subscriptions TO devguard_runtime;
 GRANT SELECT, INSERT ON TABLE public.billing_events TO devguard_runtime;
 ```
