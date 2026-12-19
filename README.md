@@ -1,5 +1,7 @@
 # DevGuard AI database
 
+**Related live application:** [Open DevGuard AI](https://devguard-ai-frontend-seven.vercel.app/). This is the public dashboard; the database itself is not a public website.
+
 This repository contains Alembic migrations for PostgreSQL 18. Database records live in the managed PostgreSQL service. Run migrations as a one-off job from this repository against that service.
 
 1. Create a PostgreSQL database, a migration role with schema changes allowed, and a runtime role for the FastAPI service.
