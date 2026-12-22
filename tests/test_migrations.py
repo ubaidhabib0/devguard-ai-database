@@ -86,7 +86,7 @@ class MigrationTests(unittest.TestCase):
         with self.engine.connect() as connection:
             self.assertEqual(connection.execute(text(
                 "SELECT version_num FROM alembic_version"
-            )).scalar_one(), "0003")
+            )).scalar_one(), "0004")
 
     def test_billing_upgrade_preserves_existing_subscription_and_sessions(self):
         with self.engine.connect() as connection:
@@ -164,6 +164,39 @@ class MigrationTests(unittest.TestCase):
         for start, end in ((None, "2027-01-01T00:00:00Z"), ("2027-01-01T00:00:00Z", None), ("2027-01-01T00:00:00Z", "2026-12-01T00:00:00Z")):
             with self.subTest(start=start, end=end), self.assertRaises(IntegrityError):
                 self.new_event(subscription, "evt_" + str(uuid4()), "txn_" + str(uuid4()), period_start=start, period_end=end)
+
+
+    def test_lifecycle_constraints_and_account_cascade(self):
+        user_id = str(uuid4())
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO users (id,name,email,password_hash,auth_version,role,subscription_tier,
+                                   scans_used,quota_window_started_at,created_at,updated_at)
+                VALUES (:id,'Lifecycle fixture',:email,'test-only',0,'user','free',0,
+                        CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            """), {"id":user_id, "email":user_id+"@example.org"})
+            connection.execute(text("""
+                INSERT INTO password_recovery (user_id,token_sha256,auth_version,requested_at,expires_at)
+                VALUES (:id,repeat('b',64),0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP + interval '15 minutes')
+            """), {"id":user_id})
+            connection.execute(text("""
+                INSERT INTO account_closure_requests (user_id,status,requested_at,updated_at)
+                VALUES (:id,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            """), {"id":user_id})
+        for sql in (
+            "UPDATE password_recovery SET auth_version=-1 WHERE user_id=:id",
+            "UPDATE password_recovery SET token_sha256='short' WHERE user_id=:id",
+            "UPDATE password_recovery SET expires_at=requested_at WHERE user_id=:id",
+            "UPDATE account_closure_requests SET status='deleted' WHERE user_id=:id",
+        ):
+            with self.subTest(sql=sql), self.assertRaises(IntegrityError):
+                with self.engine.begin() as connection:
+                    connection.execute(text(sql), {"id":user_id})
+        with self.engine.begin() as connection:
+            connection.execute(text("DELETE FROM users WHERE id=:id"), {"id":user_id})
+            for table in ("password_recovery","account_closure_requests"):
+                self.assertEqual(connection.execute(text(f"SELECT count(*) FROM {table} WHERE user_id=:id"),
+                                                   {"id":user_id}).scalar_one(), 0)
 
 
 if __name__ == "__main__":
