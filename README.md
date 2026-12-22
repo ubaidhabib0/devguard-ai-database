@@ -84,3 +84,36 @@ Deployments and CI install the audited `requirements.lock` on Python 3.12.
 includes the `current --check-heads` command used by the release checks. Update the
 lockfile and run the migration tests and `pip-audit` together when dependencies
 change.
+
+## Proposed migration 0004 — account lifecycle
+
+This additive migration introduces `password_recovery` (one hashed,
+time-limited challenge per account) and `account_closure_requests` (one
+reviewable request per account). Existing accounts, sessions, reports and
+billing records are unchanged. Both lifecycle records reference their owner
+and cascade only if the user is actually deleted by the approved process.
+
+After applying the migration with the migration-owner role, grant the runtime
+role the required table-specific privileges:
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.password_recovery TO devguard_runtime;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.account_closure_requests TO devguard_runtime;
+```
+
+Use only the actual runtime role name. Do not give it schema administration or
+billing-ledger deletion privileges. Downgrade removes recovery and closure
+request records; review and back up before any operator-approved rollback.
+No production migration is authorized by this draft.
+
+## Proposed migration 0005 — identity security
+
+Adds a nullable verification timestamp to existing users, purpose-specific hashed
+email challenges, and encrypted authenticator records. Existing users remain
+unverified and unenrolled; no identity verification is assumed. The MFA
+downgrade refuses to remove active second factors. Apply first in disposable
+staging, with a securely backed-up server MFA encryption key.
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_verification, public.account_mfa TO devguard_runtime;
+```
