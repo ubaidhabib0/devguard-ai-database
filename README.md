@@ -105,3 +105,15 @@ Use only the actual runtime role name. Do not give it schema administration or
 billing-ledger deletion privileges. Downgrade removes recovery and closure
 request records; review and back up before any operator-approved rollback.
 No production migration is authorized by this draft.
+
+## Proposed migration 0005 — identity security
+
+Adds a nullable verification timestamp to existing users, purpose-specific hashed
+email challenges, and encrypted authenticator records. Existing users remain
+unverified and unenrolled; no identity verification is assumed. The MFA
+downgrade refuses to remove active second factors. Apply first in disposable
+staging, with a securely backed-up server MFA encryption key.
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_verification, public.account_mfa TO devguard_runtime;
+```

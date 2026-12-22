@@ -86,7 +86,7 @@ class MigrationTests(unittest.TestCase):
         with self.engine.connect() as connection:
             self.assertEqual(connection.execute(text(
                 "SELECT version_num FROM alembic_version"
-            )).scalar_one(), "0004")
+            )).scalar_one(), "0005")
 
     def test_billing_upgrade_preserves_existing_subscription_and_sessions(self):
         with self.engine.connect() as connection:
@@ -197,6 +197,30 @@ class MigrationTests(unittest.TestCase):
             for table in ("password_recovery","account_closure_requests"):
                 self.assertEqual(connection.execute(text(f"SELECT count(*) FROM {table} WHERE user_id=:id"),
                                                    {"id":user_id}).scalar_one(), 0)
+
+
+    def test_identity_tables_preserve_existing_users_and_reject_bad_counters(self):
+        with self.engine.begin() as connection:
+            self.assertIsNone(connection.execute(text(
+                "SELECT email_verified_at FROM users WHERE id=:id"
+            ), {"id": self.user_id}).scalar_one())
+        with self.assertRaises(IntegrityError):
+            with self.engine.begin() as connection:
+                connection.execute(text("""
+                    INSERT INTO account_mfa (user_id,encrypted_secret,enrollment_version,
+                        enrollment_expires_at,backup_digests,failed_attempts)
+                    VALUES (:id,'fixture',0,CURRENT_TIMESTAMP,'[]',-1)
+                """), {"id":self.user_id})
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO account_mfa (user_id,encrypted_secret,enrollment_version,
+                    enrollment_expires_at,backup_digests)
+                VALUES (:id,'encrypted-fixture',0,CURRENT_TIMESTAMP,'[]')
+            """), {"id":self.user_id})
+            self.assertFalse(connection.execute(text(
+                "SELECT enabled FROM account_mfa WHERE user_id=:id"
+            ), {"id":self.user_id}).scalar_one())
+            connection.execute(text("DELETE FROM account_mfa WHERE user_id=:id"), {"id":self.user_id})
 
 
 if __name__ == "__main__":
