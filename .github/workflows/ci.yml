@@ -2,6 +2,8 @@ name: Validate database migrations
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "17 5 * * 2"
 permissions:
   contents: read
 jobs:
@@ -24,14 +26,16 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install --require-hashes -r requirements.lock
-      - run: python -m pip install pip-audit
-      - run: python -m pip_audit -r requirements.lock --disable-pip --no-deps
+      - run: python -m pip install pip-audit==2.10.1
+      - run: python -m pip_audit --strict -r requirements.lock --disable-pip --no-deps
       - run: python -m compileall -q migrations
       - run: python -m unittest discover -s tests -v
         env:
