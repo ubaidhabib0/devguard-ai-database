@@ -123,3 +123,19 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_verification, public.
 CI now creates a PostgreSQL 18 custom-format dump of the disposable migration fixture database, restores it into a separate database on the same disposable service, compares the table set and every synthetic row, and verifies Alembic head. The temporary dump is removed and is never published. This tests the logical restore process, not the actual production backup provider.
 
 Before deploying 0004–0005 to a live database, take a provider snapshot or encrypted logical backup with the migration owner and record its timestamp, checksum and source revision in the operator's private change record. Use a separate, access-restricted restore instance to validate data integrity, ownership, schema and application behavior. Reapply table-specific runtime grants and validate them independently. Securely back up the MFA encryption key separately; restoring the database alone cannot recover encrypted second factors without that key. Never publish a database dump to GitHub. A successful synthetic drill does not establish a production recovery point or recovery time. The owner must approve a retention period, backup cadence and restore target consistent with the service's capabilities before rollout.
+
+
+## Check runtime permissions after restoring grants
+
+With the approved application login supplied through the protected
+`DEVGUARD_RUNTIME_DATABASE_URL` setting, run `python verify_runtime.py`.
+Use the existing locked migration environment. The check opens a read-only
+transaction and inspects PostgreSQL privileges without reading account rows.
+Verify Alembic head separately with the migration login.
+
+This deployment uses a dedicated role without membership that allows switching
+roles. The check rejects missing table access, grant options, unwanted column
+writes, schema creation, migration writes and administrative permissions. If it
+fails, review the role and inherited grants with the database owner. It never
+changes permissions. CI exercises both correct and incorrect grants on the
+disposable restored copy and rolls them back.
