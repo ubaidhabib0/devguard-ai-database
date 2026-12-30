@@ -117,3 +117,9 @@ staging, with a securely backed-up server MFA encryption key.
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_verification, public.account_mfa TO devguard_runtime;
 ```
+
+## Backup and recovery acceptance
+
+CI now creates a PostgreSQL 18 custom-format dump of the disposable migration fixture database, restores it into a separate database on the same disposable service, compares the table set and every synthetic row, and verifies Alembic head. The temporary dump is removed and is never published. This tests the logical restore process, not the actual production backup provider.
+
+Before deploying 0004–0005 to a live database, take a provider snapshot or encrypted logical backup with the migration owner and record its timestamp, checksum and source revision in the operator's private change record. Use a separate, access-restricted restore instance to validate data integrity, ownership, schema and application behavior. Reapply table-specific runtime grants and validate them independently. Securely back up the MFA encryption key separately; restoring the database alone cannot recover encrypted second factors without that key. Never publish a database dump to GitHub. A successful synthetic drill does not establish a production recovery point or recovery time. The owner must approve a retention period, backup cadence and restore target consistent with the service's capabilities before rollout.

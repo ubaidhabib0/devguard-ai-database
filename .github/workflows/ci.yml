@@ -42,3 +42,18 @@ jobs:
           DEVGUARD_MIGRATION_TEST: "1"
       - run: python -m alembic current --check-heads
       - run: python -m alembic upgrade head
+
+      - name: Restore a synthetic backup and verify migration data
+        env:
+          DEVGUARD_MIGRATION_TEST: "1"
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          dump="$(mktemp "$RUNNER_TEMP/devguard-restore.XXXXXX")"
+          trap 'rm -f "$dump"' EXIT
+          chmod 600 "$dump"
+          docker exec "$POSTGRES_CONTAINER" pg_dump -U devguard -Fc devguard_test > "$dump"
+          docker exec "$POSTGRES_CONTAINER" createdb -U devguard devguard_restore_test
+          docker exec -i "$POSTGRES_CONTAINER" pg_restore -U devguard --exit-on-error --no-owner --no-privileges -d devguard_restore_test < "$dump"
+          python tests/verify_backup_restore.py
+          DATABASE_URL=postgresql+psycopg://devguard:ci_test_only@127.0.0.1:5432/devguard_restore_test python -m alembic current --check-heads
